@@ -1,0 +1,115 @@
+name: NETHERION Electron - Build Windows installer
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (example 0.10.0); first attach NETHERION_ELECTRON_SOURCE.zip to v<VERSION>
+        required: true
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: netherion-electron-release
+  cancel-in-progress: false
+jobs:
+  windows:
+    if: github.event_name == 'workflow_dispatch' || (startsWith(github.event.release.tag_name, 'v') && contains(toJSON(github.event.release.assets), 'NETHERION_ELECTRON_SOURCE.zip'))
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      VERSION: ${{ github.event.release.tag_name || inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download source and verify release digest
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = $env:VERSION.Trim() -replace '^v',''
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid version' }
+          $tag = "v$v"
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Release not found' }
+          $a = @($release.assets | Where-Object { $_.name -eq 'NETHERION_ELECTRON_SOURCE.zip' })
+          if ($a.Count -ne 1) { throw 'Attach NETHERION_ELECTRON_SOURCE.zip first' }
+          $sha = $a[0].digest -replace '^sha256:',''
+          if ($sha -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing source digest' }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern NETHERION_ELECTRON_SOURCE.zip --dir .
+          if ($LASTEXITCODE -ne 0) { throw 'Source download failed' }
+          if ((Get-FileHash NETHERION_ELECTRON_SOURCE.zip -Algorithm SHA256).Hash -ne $sha) { throw 'Source hash mismatch' }
+          Expand-Archive NETHERION_ELECTRON_SOURCE.zip -DestinationPath source
+          $pkg = Get-Content source/electron/package.json -Raw | ConvertFrom-Json
+          if ($pkg.version -ne $v) { throw 'Version mismatch' }
+          "VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Run regression tests and compile engine
+        working-directory: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm test
+          if ($LASTEXITCODE -ne 0) { throw 'JS tests failed' }
+          go test ./...
+          if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
+          New-Item -ItemType Directory -Force build-electron | Out-Null
+          go build -ldflags='-H windowsgui' -o build-electron/NETHERION.Engine.exe .
+          if ($LASTEXITCODE -ne 0) { throw 'Engine build failed' }
+          node --check electron/main.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Electron syntax failed' }
+      - name: Build Electron NSIS installer
+        working-directory: source/electron
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm install --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'Electron dependency installation failed' }
+          npm run dist
+          if ($LASTEXITCODE -ne 0) { throw 'Electron installer build failed' }
+          $installer = "dist/NETHERION-Setup-$env:VERSION.exe"
+          foreach ($f in @($installer, "$installer.blockmap", 'dist/latest.yml', 'dist/win-unpacked/NETHERION.exe', 'dist/win-unpacked/resources/NETHERION.Engine.exe')) { if (!(Test-Path $f)) { throw "Missing $f" } }
+          if ((Get-Content dist/latest.yml -Raw) -notmatch [regex]::Escape("NETHERION-Setup-$env:VERSION.exe")) { throw 'Manifest installer mismatch' }
+      - name: Smoke test packaged desktop and engine
+        working-directory: source/electron
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Start-Process -FilePath (Resolve-Path dist/win-unpacked/NETHERION.exe) -PassThru
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 60; $i++) {
+              if ($p.HasExited) { throw 'Packaged desktop exited during startup' }
+              try {
+                $v = Invoke-RestMethod http://localhost:3190/__version -TimeoutSec 2
+                $page = Invoke-WebRequest http://localhost:3190/online.html -UseBasicParsing -TimeoutSec 2
+                if ("$v" -eq $env:VERSION -and $page.StatusCode -eq 200) { $ready = $true; break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (!$ready) { throw 'Packaged engine or lobby unavailable' }
+          } finally { if (!$p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null } }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NETHERION-Electron-Windows
+          path: |
+            source/electron/dist/NETHERION-Setup-*.exe
+            source/electron/dist/NETHERION-Setup-*.exe.blockmap
+            source/electron/dist/latest.yml
+          if-no-files-found: error
+      - name: Publish installer and updater metadata
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'source/electron/dist'
+          $exe = "$base/NETHERION-Setup-$env:VERSION.exe"
+          gh release upload "v$env:VERSION" $exe "$exe.blockmap" "$base/latest.yml" --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed' }
+          gh release edit "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --prerelease=false --latest
+          if ($LASTEXITCODE -ne 0) { throw 'Could not mark release latest' }
