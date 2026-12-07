@@ -94,7 +94,16 @@ jobs:
               Start-Sleep -Milliseconds 500
             }
             if (!$ready) { throw 'Packaged engine or lobby unavailable' }
-          } finally { if (!$p.HasExited) { taskkill /PID $p.Id /T /F | Out-Null } }
+            Write-Host 'Packaged desktop and engine smoke test passed'
+          } finally {
+            try {
+              if (!$p.HasExited) {
+                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+              }
+              Get-Process -Name 'NETHERION.Engine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            } catch { Write-Warning "Test process cleanup: $_" }
+          }
+          $global:LASTEXITCODE = 0
       - uses: actions/upload-artifact@v4
         with:
           name: NETHERION-Electron-Windows
