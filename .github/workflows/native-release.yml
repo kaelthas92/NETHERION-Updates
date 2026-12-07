@@ -41,112 +41,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:VERSION = $env:VERSION.Trim() -replace '^native-v','' -replace '^v',''
-          if ($env:VERSION -notmatch '^\d{1,6}\.\d{1,6}\.\d{1,6}
-          gh release download "native-v$env:VERSION" --repo $env:GITHUB_REPOSITORY --pattern NETHERION_SOURCE.zip --dir .
-          if ($LASTEXITCODE -ne 0) { throw 'Source release asset missing' }
-          if ((Get-FileHash NETHERION_SOURCE.zip -Algorithm SHA256).Hash -ne $env:SOURCE_SHA) { throw 'Source checksum mismatch' }
-          Expand-Archive NETHERION_SOURCE.zip -DestinationPath source
-          $pkg = Get-Content source/package.json -Raw | ConvertFrom-Json
-          if ($pkg.version -ne $env:VERSION) { throw 'Source version mismatch' }
-      - name: Test and build
-        working-directory: source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          npm test
-          if ($LASTEXITCODE -ne 0) { throw 'JS tests failed' }
-          go test ./...
-          if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
-          go build -ldflags='-H windowsgui' -o NETHERION.Engine.exe .
-          if ($LASTEXITCODE -ne 0) { throw 'Engine build failed' }
-          go build -ldflags='-H windowsgui' -o ../NETHERION.exe ./cmd/native-launcher
-          if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed' }
-          dotnet publish native/NetherionDesktop.csproj -c Release -r win-x64 --self-contained true -o native-dist
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
-          Copy-Item NETHERION.Engine.exe native-dist/NETHERION.Engine.exe
-          foreach ($f in @('NETHERION.Desktop.exe','NETHERION.Desktop.dll','NETHERION.Engine.exe')) { if (!(Test-Path "native-dist/$f")) { throw "Missing $f" } }
-          Compress-Archive -Path native-dist/* -DestinationPath ../NETHERION.Native.win-x64.zip -CompressionLevel Optimal
-          Copy-Item hosting/firestore.rules ../firestore.rules
-      - name: Prepare native manifest
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $hash = (Get-FileHash NETHERION.Native.win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          $m = @{ version = $env:VERSION; sha256 = $hash; asset = 'NETHERION.Native.win-x64.zip' } | ConvertTo-Json -Compress
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'native-update.json'), $m, [Text.UTF8Encoding]::new($false))
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NETHERION-native-win64
-          path: |
-            NETHERION.exe
-            NETHERION.Native.win-x64.zip
-            native-update.json
-            firestore.rules
-      - name: Attach build to native release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "native-v$env:VERSION" NETHERION.exe NETHERION.Native.win-x64.zip native-update.json firestore.rules --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed (existing assets are not overwritten)' }
-) { throw 'Invalid version' }
+          if ($env:VERSION -notmatch '^\d{1,6}\.\d{1,6}\.\d{1,6}$') { throw 'Invalid version' }
           $tag = "native-v$env:VERSION"
           $rel = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Release not found' }
           $asset = @($rel.assets | Where-Object { $_.name -eq 'NETHERION_SOURCE.zip' })
           if ($asset.Count -ne 1) { throw 'Attach NETHERION_SOURCE.zip to release first' }
           if (!$env:SOURCE_SHA) { $env:SOURCE_SHA = $asset[0].digest -replace '^sha256:','' }
-          if ($env:SOURCE_SHA -notmatch '^[0-9a-fA-F]{64}
-          gh release download "native-v$env:VERSION" --repo $env:GITHUB_REPOSITORY --pattern NETHERION_SOURCE.zip --dir .
-          if ($LASTEXITCODE -ne 0) { throw 'Source release asset missing' }
-          if ((Get-FileHash NETHERION_SOURCE.zip -Algorithm SHA256).Hash -ne $env:SOURCE_SHA) { throw 'Source checksum mismatch' }
-          Expand-Archive NETHERION_SOURCE.zip -DestinationPath source
-          $pkg = Get-Content source/package.json -Raw | ConvertFrom-Json
-          if ($pkg.version -ne $env:VERSION) { throw 'Source version mismatch' }
-      - name: Test and build
-        working-directory: source
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          npm test
-          if ($LASTEXITCODE -ne 0) { throw 'JS tests failed' }
-          go test ./...
-          if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
-          go build -ldflags='-H windowsgui' -o NETHERION.Engine.exe .
-          if ($LASTEXITCODE -ne 0) { throw 'Engine build failed' }
-          go build -ldflags='-H windowsgui' -o ../NETHERION.exe ./cmd/native-launcher
-          if ($LASTEXITCODE -ne 0) { throw 'Launcher build failed' }
-          dotnet publish native/NetherionDesktop.csproj -c Release -r win-x64 --self-contained true -o native-dist
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop build failed' }
-          Copy-Item NETHERION.Engine.exe native-dist/NETHERION.Engine.exe
-          foreach ($f in @('NETHERION.Desktop.exe','NETHERION.Desktop.dll','NETHERION.Engine.exe')) { if (!(Test-Path "native-dist/$f")) { throw "Missing $f" } }
-          Compress-Archive -Path native-dist/* -DestinationPath ../NETHERION.Native.win-x64.zip -CompressionLevel Optimal
-          Copy-Item hosting/firestore.rules ../firestore.rules
-      - name: Prepare native manifest
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $hash = (Get-FileHash NETHERION.Native.win-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          $m = @{ version = $env:VERSION; sha256 = $hash; asset = 'NETHERION.Native.win-x64.zip' } | ConvertTo-Json -Compress
-          [IO.File]::WriteAllText((Join-Path (Get-Location) 'native-update.json'), $m, [Text.UTF8Encoding]::new($false))
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NETHERION-native-win64
-          path: |
-            NETHERION.exe
-            NETHERION.Native.win-x64.zip
-            native-update.json
-            firestore.rules
-      - name: Attach build to native release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload "native-v$env:VERSION" NETHERION.exe NETHERION.Native.win-x64.zip native-update.json firestore.rules --repo $env:GITHUB_REPOSITORY
-          if ($LASTEXITCODE -ne 0) { throw 'Release upload failed (existing assets are not overwritten)' }
-) { throw 'Source SHA-256 missing or invalid' }
+          if ($env:SOURCE_SHA -notmatch '^[0-9a-fA-F]{64}$') { throw 'Source SHA-256 missing or invalid' }
           "VERSION=$env:VERSION" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          gh release download "native-v$env:VERSION" --repo $env:GITHUB_REPOSITORY --pattern NETHERION_SOURCE.zip --dir .
+          gh release download "$tag" --repo $env:GITHUB_REPOSITORY --pattern NETHERION_SOURCE.zip --dir .
           if ($LASTEXITCODE -ne 0) { throw 'Source release asset missing' }
           if ((Get-FileHash NETHERION_SOURCE.zip -Algorithm SHA256).Hash -ne $env:SOURCE_SHA) { throw 'Source checksum mismatch' }
           Expand-Archive NETHERION_SOURCE.zip -DestinationPath source
