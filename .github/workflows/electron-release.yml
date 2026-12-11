@@ -25,6 +25,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.23.x'
+          cache: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -111,6 +112,8 @@ jobs:
             source/electron/dist/NETHERION-Setup-*.exe
             source/electron/dist/NETHERION-Setup-*.exe.blockmap
             source/electron/dist/latest.yml
+            source/electron/dist/NETHERION-Portable-*.zip
+            source/electron/dist/NETHERION-Portable-*.zip.sha256
           if-no-files-found: error
       - name: Publish installer and updater metadata
         shell: pwsh
@@ -118,6 +121,15 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $base = 'source/electron/dist'
           $exe = "$base/NETHERION-Setup-$env:VERSION.exe"
+          $portable = "$base/NETHERION-Portable-$env:VERSION.zip"
+          if ($env:VERSION -eq '0.10.74') {
+            foreach ($f in @($portable, "$portable.sha256")) { if (!(Test-Path $f)) { throw "Missing $f" } }
+            gh release upload "v$env:VERSION" $portable "$portable.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+            if ($LASTEXITCODE -ne 0) { throw 'Portable upload failed' }
+            gh release edit "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --prerelease --latest=false
+            if ($LASTEXITCODE -ne 0) { throw 'Could not retain recovery prerelease' }
+            exit 0
+          }
           gh release upload "v$env:VERSION" $exe "$exe.blockmap" "$base/latest.yml" --repo $env:GITHUB_REPOSITORY
           if ($LASTEXITCODE -ne 0) { throw 'Release upload failed' }
           gh release edit "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --prerelease=false --latest
