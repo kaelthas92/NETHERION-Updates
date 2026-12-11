@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version (example 0.10.0); first attach NETHERION_ELECTRON_SOURCE.zip to v<VERSION>
+        description: Version (example 0.10.76); first attach NETHERION_ELECTRON_SOURCE.zip to v<VERSION>
         required: true
         type: string
 permissions:
@@ -38,13 +38,15 @@ jobs:
           $tag = "v$v"
           $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Release not found' }
+          if ($release.draft -or !$release.prerelease) { throw 'Build only a published pre-release; do not rebuild a live release' }
           $a = @($release.assets | Where-Object { $_.name -eq 'NETHERION_ELECTRON_SOURCE.zip' })
           if ($a.Count -ne 1) { throw 'Attach NETHERION_ELECTRON_SOURCE.zip first' }
           $sha = $a[0].digest -replace '^sha256:',''
           if ($sha -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing source digest' }
           gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern NETHERION_ELECTRON_SOURCE.zip --dir .
           if ($LASTEXITCODE -ne 0) { throw 'Source download failed' }
-          if ((Get-FileHash NETHERION_ELECTRON_SOURCE.zip -Algorithm SHA256).Hash -ne $sha) { throw 'Source hash mismatch' }
+          $actual = node -e "console.log(require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync('NETHERION_ELECTRON_SOURCE.zip')).digest('hex'))"
+          if ($LASTEXITCODE -ne 0 -or $actual -ne $sha) { throw 'Source hash mismatch' }
           Expand-Archive NETHERION_ELECTRON_SOURCE.zip -DestinationPath source
           $pkg = Get-Content source/electron/package.json -Raw | ConvertFrom-Json
           if ($pkg.version -ne $v) { throw 'Version mismatch' }
@@ -59,7 +61,8 @@ jobs:
           go test ./...
           if ($LASTEXITCODE -ne 0) { throw 'Go tests failed' }
           New-Item -ItemType Directory -Force build-electron | Out-Null
-          go build -ldflags='-H windowsgui' -o build-electron/NETHERION.Engine.exe .
+          $env:CGO_ENABLED='0'
+          go build -trimpath -ldflags '-H=windowsgui -s -w' -o build-electron/NETHERION.Engine.exe .
           if ($LASTEXITCODE -ne 0) { throw 'Engine build failed' }
           node --check electron/main.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Electron syntax failed' }
@@ -75,8 +78,10 @@ jobs:
           npm run dist
           if ($LASTEXITCODE -ne 0) { throw 'Electron installer build failed' }
           $installer = "dist/NETHERION-Setup-$env:VERSION.exe"
-          foreach ($f in @($installer, "$installer.blockmap", 'dist/latest.yml', 'dist/win-unpacked/NETHERION.exe', 'dist/win-unpacked/resources/NETHERION.Engine.exe')) { if (!(Test-Path $f)) { throw "Missing $f" } }
-          if ((Get-Content dist/latest.yml -Raw) -notmatch [regex]::Escape("NETHERION-Setup-$env:VERSION.exe")) { throw 'Manifest installer mismatch' }
+          $portable = "dist/NETHERION-Portable-$env:VERSION.zip"
+          foreach ($f in @($installer, "$installer.blockmap", 'dist/latest.yml', $portable, "$portable.sha256", 'dist/win-unpacked/NETHERION.exe', 'dist/win-unpacked/resources/NETHERION.Engine.exe')) { if (!(Test-Path $f)) { throw "Missing $f" } }
+          node scripts/verify-release.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'Release manifest verification failed' }
       - name: Smoke test packaged desktop and engine
         working-directory: source/electron
         shell: pwsh
@@ -98,9 +103,7 @@ jobs:
             Write-Host 'Packaged desktop and engine smoke test passed'
           } finally {
             try {
-              if (!$p.HasExited) {
-                Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
-              }
+              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
               Get-Process -Name 'NETHERION.Engine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
             } catch { Write-Warning "Test process cleanup: $_" }
           }
@@ -115,22 +118,16 @@ jobs:
             source/electron/dist/NETHERION-Portable-*.zip
             source/electron/dist/NETHERION-Portable-*.zip.sha256
           if-no-files-found: error
-      - name: Publish installer and updater metadata
+      - name: Upload assets to pre-release (manual promotion after testing)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $tag = "v$env:VERSION"
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $release.draft -or !$release.prerelease) { throw 'Release is not a published pre-release; refusing to modify a live release' }
           $base = 'source/electron/dist'
           $exe = "$base/NETHERION-Setup-$env:VERSION.exe"
           $portable = "$base/NETHERION-Portable-$env:VERSION.zip"
-          if ($env:VERSION -in @('0.10.74','0.10.75')) {
-            foreach ($f in @($portable, "$portable.sha256")) { if (!(Test-Path $f)) { throw "Missing $f" } }
-            gh release upload "v$env:VERSION" $portable "$portable.sha256" --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE -ne 0) { throw 'Portable upload failed' }
-            gh release edit "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --prerelease --latest=false
-            if ($LASTEXITCODE -ne 0) { throw 'Could not retain recovery prerelease' }
-            exit 0
-          }
-          gh release upload "v$env:VERSION" $exe "$exe.blockmap" "$base/latest.yml" --repo $env:GITHUB_REPOSITORY
+          gh release upload $tag $exe "$exe.blockmap" "$base/latest.yml" $portable "$portable.sha256" --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Release upload failed' }
-          gh release edit "v$env:VERSION" --repo $env:GITHUB_REPOSITORY --prerelease=false --latest
-          if ($LASTEXITCODE -ne 0) { throw 'Could not mark release latest' }
+          Write-Host 'Assets uploaded. Keep pre-release until Windows installation is validated. Promote manually to Latest.'
