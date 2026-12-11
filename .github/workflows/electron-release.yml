@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version (example 0.10.76); first attach NETHERION_ELECTRON_SOURCE.zip to v<VERSION>
+        description: Version (example 0.10.77); first attach NETHERION_ELECTRON_SOURCE.zip to v<VERSION>
         required: true
         type: string
 permissions:
@@ -82,32 +82,12 @@ jobs:
           foreach ($f in @($installer, "$installer.blockmap", 'dist/latest.yml', $portable, "$portable.sha256", 'dist/win-unpacked/NETHERION.exe', 'dist/win-unpacked/resources/NETHERION.Engine.exe')) { if (!(Test-Path $f)) { throw "Missing $f" } }
           node scripts/verify-release.cjs
           if ($LASTEXITCODE -ne 0) { throw 'Release manifest verification failed' }
-      - name: Smoke test packaged desktop and engine
+      - name: Install NSIS and verify actual installed application
         working-directory: source/electron
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $p = Start-Process -FilePath (Resolve-Path dist/win-unpacked/NETHERION.exe) -PassThru
-          try {
-            $ready = $false
-            for ($i = 0; $i -lt 60; $i++) {
-              if ($p.HasExited) { throw 'Packaged desktop exited during startup' }
-              try {
-                $v = Invoke-RestMethod http://localhost:3190/__version -TimeoutSec 2
-                $page = Invoke-WebRequest http://localhost:3190/online.html -UseBasicParsing -TimeoutSec 2
-                if ("$v" -eq $env:VERSION -and $page.StatusCode -eq 200) { $ready = $true; break }
-              } catch {}
-              Start-Sleep -Milliseconds 500
-            }
-            if (!$ready) { throw 'Packaged engine or lobby unavailable' }
-            Write-Host 'Packaged desktop and engine smoke test passed'
-          } finally {
-            try {
-              if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
-              Get-Process -Name 'NETHERION.Engine' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-            } catch { Write-Warning "Test process cleanup: $_" }
-          }
-          $global:LASTEXITCODE = 0
+          ./scripts/test-installed.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: NETHERION-Electron-Windows
