@@ -122,7 +122,7 @@ jobs:
           $base = 'source/electron/dist'
           $exe = "$base/NETHERION-Setup-$env:VERSION.exe"
           $portable = "$base/NETHERION-Portable-$env:VERSION.zip"
-          if ($env:VERSION -eq '0.10.74') {
+          if ($env:VERSION -in @('0.10.74','0.10.75')) {
             foreach ($f in @($portable, "$portable.sha256")) { if (!(Test-Path $f)) { throw "Missing $f" } }
             gh release upload "v$env:VERSION" $portable "$portable.sha256" --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw 'Portable upload failed' }
