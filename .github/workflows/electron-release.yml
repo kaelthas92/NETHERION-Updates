@@ -75,7 +75,19 @@ jobs:
           $ErrorActionPreference = 'Stop'
           npm install --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { throw 'Electron dependency installation failed' }
-          npm run dist
+          if ($env:VERSION -eq '0.14.2') {
+            # Keep the Windows runner on PowerShell 7 for packaging and signature checks.
+            $security = Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Security/Microsoft.PowerShell.Security.psd1'
+            Import-Module $security -ErrorAction Stop
+            Get-Command Get-AuthenticodeSignature -ErrorAction Stop | Out-Null
+            & ./scripts/windows142.ps1
+            if ($LASTEXITCODE -ne 0) { throw 'Windows packaging failed' }
+            node scripts/verify-runtime.cjs
+            if ($LASTEXITCODE -ne 0) { throw 'Runtime verification failed' }
+            & ./scripts/portable.ps1
+          } else {
+            npm run dist
+          }
           if ($LASTEXITCODE -ne 0) { throw 'Electron installer build failed' }
           $installer = "dist/NETHERION-Setup-$env:VERSION.exe"
           $portable = "dist/NETHERION-Portable-$env:VERSION.zip"
@@ -93,6 +105,7 @@ jobs:
           name: NETHERION-Electron-Windows
           path: |
             source/electron/dist/NETHERION-Setup-*.exe
+            source/electron/dist/NETHERION-Setup-*.exe.sha256
             source/electron/dist/NETHERION-Setup-*.exe.blockmap
             source/electron/dist/latest.yml
             source/electron/dist/NETHERION-Portable-*.zip
@@ -108,6 +121,13 @@ jobs:
           $base = 'source/electron/dist'
           $exe = "$base/NETHERION-Setup-$env:VERSION.exe"
           $portable = "$base/NETHERION-Portable-$env:VERSION.zip"
-          gh release upload $tag $exe "$exe.blockmap" "$base/latest.yml" $portable "$portable.sha256" --repo $env:GITHUB_REPOSITORY --clobber
+          $assets = @($exe, "$exe.blockmap", "$base/latest.yml", $portable, "$portable.sha256")
+          if ($env:VERSION -eq '0.14.2') {
+            $expected = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+            if (((Get-Content -LiteralPath "$exe.sha256" -Raw) -split '\s+')[0] -ne $expected) { throw 'Installer SHA-256 mismatch' }
+            $assets += "$exe.sha256"
+          }
+          gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Release upload failed' }
           Write-Host 'Assets uploaded. Keep pre-release until Windows installation is validated. Promote manually to Latest.'
+
